@@ -1,7 +1,7 @@
 # The plugin: design and verified agent behaviour
 
 How the plugin runs the three mechanisms inside your own Claude Code, Codex, Copilot CLI, Pi,
-opencode, Cursor, Grok Build, Hermes Agent and Antigravity CLI sessions, through the hooks (on Pi, the extension events) each agent
+opencode, Cursor, Grok Build, Hermes Agent, Antigravity CLI and Factory Droid sessions, through the hooks (on Pi, the extension events) each agent
 exposes: what it does at each hook, what differs from the experiments and why, the agent
 behaviour each choice rests on, where its state lives, and its known limitations. The code is `tokeneconomizer/plugin/` (what
 the hooks run) and `plugin/` (the packaging for each agent). To install and use it, see
@@ -688,6 +688,40 @@ was not.)
 * **Side call, verified on 1.0.70.** With the side call's flags, the run's recorded tool list held
   only `read_file`, and a prompt asking it to create a file left none.
 
+**Factory Droid 0.233.0 -- adapter built 2026-11-05, partially verified:**
+
+* The hook contract is Claude-shaped (`session_id`, `transcript_path`, `cwd`,
+  `hook_event_name`) with Droid's own tool names (`Execute`, `Script`, `Create`, `Edit`,
+  `ApplyPatch`, ...). Factory's documentation names the same events this plugin registers --
+  `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `SessionEnd` -- and says a
+  `SessionStart` hook's `hookSpecificOutput.additionalContext` is appended to the new session's
+  context. Droid documents no `systemMessage` and no `PostToolUseFailure`.
+* **Offline, tested here:** the session reader and the tool-name mapping; prompt counting
+  (Droid's own `user_only` and `llm_only` messages and injected reminders are not prompts);
+  folding a session and the history import; the `SessionStart` hook's own JSON, including an
+  injected fact; usage and pricing; and the loop guard's redirect and notice paths on Droid
+  payloads. `tests/test_droid.py` and `tests/test_live_hooks.py` cover each.
+* **Session cost.** Droid's transcript carries no usage, but `<session id>.settings.json`
+  beside it carries `tokenUsage` (`inputTokens`, `outputTokens`, `cacheCreationTokens`,
+  `cacheReadTokens`, `thinkingTokens`, `factoryCredits`). Only `tokenUsage` is read;
+  `inclusiveTokenUsage` also counts child sessions, which are folded on their own.
+* **Tool results** are `tool_result` blocks with `is_error`, the same shape as Claude Code's
+  log; the live `PostToolUse` `tool_response` shape varies by tool, so shell status is read from
+  the text as on Claude Code (Droid reports no exit code field that the adapter relies on).
+* **Tool pruning** is not available: the TUI has no persistent per-tool setting, and Factory
+  issue #65 asks for one (`droid exec --only-tools` is exec-only).
+* **Verified live on 2026-11-05:** a fact written by the hook reached a live Droid model. A new
+  session (`bb18c4fc`) received the 793-character block as
+  `hookSpecificOutput.additionalContext`, and the model repeated it verbatim. The hook output
+  and the last hop are both observed.
+* **Side call.** `droid exec` cannot run with no tool at all (`--only-tools ""` reads as no
+  filter), so the call passes `--only-tools Read`. On 0.233.0, with the call's own flags,
+  `--list-tools` reports `Read` as the only tool allowed (without it, the default read-only
+  autonomy also allows `Execute`, the web tools and every MCP tool), and a live call asked to
+  run shell commands, write a file and search the web called no tool and wrote nothing. The
+  call also writes a session log of its own, so side calls stay off until `droid_sidecall` is
+  on (or `TE_DROID_SIDECALL=1`).
+
 ## 4. State and privacy
 
 All state is local, under `$TOKENECONOMIZER_HOME` (default `~/.tokeneconomizer`), one directory
@@ -705,6 +739,10 @@ Which repository a session belongs to (`plugin/paths.py`, `plugin/repos.py`):
   `gitdir:` file naming one that exists -- and the walk up from a session's directory stops at
   the home directory, so a versioned (or stray, empty) `~/.git` is the repository of sessions
   started in `~` and of nothing below it. `GIT_CEILING_DIRECTORIES` is honoured as git does.
+  `$TOKENECONOMIZER_REPO`, when set, is the repository's remote URL where git names none: a
+  session in a directory without git metadata (an export of a checkout in a container, a new
+  folder per run), or in a checkout without an `origin`, is keyed as a clone of that remote and
+  shares what was learned there. A checkout's own `origin` wins.
 * **One repository per session.** A hook's `cwd` is where the agent is now (Claude Code's
   follows its `cd`), so the first hook of a session pins it (`sessions/<host>/<id>.json`) and
   every later hook, and the fold it hands off, uses the repository it started in -- where the
@@ -746,7 +784,8 @@ by default with the guard), of micro-skills (its proposer, when it is on), and, 
 it, of `toolprune measure` on Claude Code. Those calls send
 **digests** — command templates, edited file basenames, error lines with paths and numbers
 masked, never file contents — through your own agent CLI (`claude -p` / `codex exec` /
-`copilot -p` / `pi -p` / `opencode run` / `grok -p` / `hermes chat`), billed where your session is. The proposer keeps the digests of the last eight
+`copilot -p` / `pi -p` / `opencode run` / `grok -p` / `hermes chat` / `droid exec`, the last only with
+`droid_sidecall` on), billed where your session is. The proposer keeps the digests of the last eight
 sessions with its state, raw commands and output capped, so that each run sees more than the
 session that just ended. Sessions imported from Claude Code's history call no model, but their
 digests join that window, so the proposer's next call can include digests of sessions from
@@ -801,25 +840,33 @@ open-vocabulary. On a repository you do not trust, leave micro-skills off (the d
 * **Hermes Agent** — experimental: micro-skills and the loop guard, on the classic CLI and one-shot
   runs, verified with a scripted model and one free real model. Its limits are listed in
   `plugin/README.md`.
-* **Antigravity CLI (`agy`, experimental)** — micro-skills' LLM-free facts, written against
-  agy 1.5.1 and its own installed hook documentation; tool pruning is not implemented. The
-  plugin makes no model call through `agy`, which has no option that runs a prompt with every tool
-  off (`sidecall.NO_SIDE_CALLS`), so the paid proposer and the loop guard's judge never run. What
-  was captured live: hooks come from a `hooks.json` at the plugin root, run through `sh -c` in
-  that directory, with camelCase payloads that name no event (the hook file's command does,
-  `--event`) and leave out a zero (`invocationNum` 0, the first model call of a prompt). A
-  `PreToolUse` hook that prints `{}` makes agy deny the tool, so none is registered;
+* **Antigravity CLI (`agy`, experimental)** — micro-skills' LLM-free facts, tested against
+  `agy` 1.5.1 and 1.5.2 on Windows 11, macOS, and Linux, using its installed hook documentation;
+  tool pruning is not implemented. The plugin makes no model call through `agy`, which has no
+  option that runs a prompt with every tool off (`sidecall.NO_SIDE_CALLS`), so the paid proposer
+  and the loop guard's judge never run. What was captured live: hooks come from a `hooks.json` at
+  the plugin root, invoking `./scripts/te-hook` on macOS/Linux and native batch launcher
+  `scripts\te-hook.cmd` on Windows, with camelCase payloads that name no event (the hook file's
+  command does, `--event`) and leave out a zero (`invocationNum` 0, the first model call of a
+  prompt). A `PreToolUse` hook that prints `{}` makes agy deny the tool, so none is registered;
   `PostToolUse` carries no tool result and a matcher `"*"` never matches, so the results are read
   from the conversation's `transcript_full.jsonl` at the next `PreInvocation` and at `Stop`, where
-  every result of the previous model call is already written (`trace/antigravity.py`). There is no
+  every result of the previous model call is already written (`trace/antigravity.py`). The reader
+  also takes `write_file` and `edit_file` (with `Path`), the names reported from Antigravity
+  Desktop's transcripts, as Write and Edit; the plugin has not been run with Antigravity Desktop.
+  There is no
   prompt event and no `SessionEnd`: a prompt is the `PreInvocation` with `invocationNum` 0, and a
   conversation is folded by the next session start in its repository once its transcript has been
   quiet for ten minutes. Context goes back as `injectSteps`: a persistent `systemMessage` at
   `SessionStart`, an `ephemeralMessage` (dropped after the turn) at `PreInvocation`. Calls a subagent
   makes are not in the transcript and are not seen. Transcript token fields are absent from older
   agy versions (unknown, not zero), and the transcript names no model, so session cost is priced
-  on the ledger's labelled fallback. macOS and Linux only: agy runs hook commands through
-  `cmd /c` on Windows, and the launcher is a POSIX shell script.
+  on the ledger's labelled fallback. Works across Windows, macOS, and Linux (tested on `agy` 1.5.1
+  and 1.5.2 on Windows 11, macOS, and Linux; on Windows, terminal commands run through the plugin's
+  `scripts\te.cmd`, in the repository).
+* **Factory Droid (experimental)** — micro-skills, the loop guard and session cost, on 0.233.0
+  (macOS). No tool pruning: the TUI has no persistent per-tool setting (Factory issue #65). Side
+  calls are off until `droid_sidecall` is on; see `docs/DROID.md`.
 * **Known gaps:**
   * `codex exec` prints no hook messages, so a headless Codex run shows no notice; `te status`
     counts it afterwards. On Claude Code the notice reaches the conversation and `claude -p`'s
