@@ -18,8 +18,10 @@ from .copilot import copilot_event_calls, copilot_session_cwd
 # command's first token -- the micro-skill vocabulary, a test-run detector -- would otherwise
 # stop seeing a test run, a fetch or a repository query. One definition, so the classifiers
 # cannot disagree about what counts as the wrapper. `rtk proxy` is rtk's own passthrough (run
-# unfiltered, still tracked); a bare `rtk` with no command is left alone.
-RTK_PREFIX_RE = re.compile(r"^rtk\s+(?:proxy\s+)?(?=\S)")
+# unfiltered, still tracked); a bare `rtk` with no command is left alone. `RTK_WORDS` is the
+# wrapper alone, for a classifier that passes over it among other prefixes (`loopguard.turn`).
+RTK_WORDS = r"rtk(?:\s+proxy)?"
+RTK_PREFIX_RE = re.compile(r"^" + RTK_WORDS + r"\s+(?=\S)")
 
 
 def strip_rtk_prefix(command):
@@ -41,9 +43,11 @@ def load_trajectory(path):
     lines = [l.strip() for l in open(path, encoding="utf-8", errors="replace") if l.strip()]
     if _is_codex_exec(lines):
         return codex_exec_calls(lines)
-    if any('"tool_use"' in line or '"type": "assistant"' in line or '"type":"assistant"' in line
-           for line in lines):
-        return [c[:4] for c in claude_calls(lines)]
+    # Copilot can also say "tool_use" in metadata (for example a model's finish reason).
+    # Recognize actual Claude conversation blocks, not strings anywhere in the event log.
+    claude = claude_calls(lines)
+    if claude:
+        return [c[:4] for c in claude]
     return copilot_event_calls(lines)
 
 

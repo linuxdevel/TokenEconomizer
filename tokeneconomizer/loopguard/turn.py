@@ -21,6 +21,7 @@ import re
 import shlex
 import time
 
+from ..trace import RTK_WORDS
 from .rules import DEFAULT_THRESHOLDS, assess_abort, is_stuck, nudge_text
 from .shell_edits import (_split_heredocs, fold_shell_edits, shell_edit_targets,
                           shell_revert_targets)
@@ -41,6 +42,11 @@ _PYTHON = (r"python\d?(?:\.\d+)?"
 VERIFY_RE = re.compile(
     r"(?i)(?:^|[\s;&|(])(?:(?:~?/)?(?:[\w.\-]+/)*" + _PYTHON + r"\s+)?"
     r"(?:~?/)?(?:[\w.\-]+/)*(?:pytest|py\.test|tox|nox|" + _PYTHON + r"\s+-m\s+(?:pytest|unittest)|"
+    # coverage.py measuring a test run (`coverage run -m pytest`, `python -m coverage run
+    # manage.py test`), past its own options, of which these take a value
+    r"(?:-m\s+)?coverage\s+run(?:\s+(?:--(?:rcfile|source|omit|include|data-file|context|"
+    r"concurrency|debug|save-signal)(?:=|\s+)\S+|-[-\w]+))*\s+"
+    r"(?:-m\s+(?:pytest|unittest)|(?:[\w.\-]+/)*(?:manage\.py\s+test|runtests(?:\.py)?))|"
     r"manage\.py\s+test|runtests(?:\.py)?|jest|vitest|mocha|ava|playwright\s+test|"
     r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|nextest)|"
     r"(?:mvn|mvnw|\./mvnw)\s+(?:\S+\s+)*test|(?:gradle|gradlew|\./gradlew)\s+(?:\S+\s+)*test|"
@@ -75,9 +81,15 @@ _PREFIX_RE = re.compile(r"^\s*(?:(?:\w+=\S*|time|nohup|command|"
                         # env's options; `-u`, `-C` and their long forms take a value
                         r"env(?:\s+(?:(?:-[uC]|--unset|--chdir)(?:=|\s*)[^\s-]\S*|-[-\w]*))*|"
                         r"timeout(?:\s+(?:-\S+|[A-Z]+|\d\S*))+|"
+                        # `conda run -n ml`, `mamba run -p ./env`, `micromamba run -r /opt -n ml`:
+                        # the environment's name or path, and the other options that take a value
+                        r"(?:conda|mamba|micromamba)\s+run(?:\s+(?:(?:-[npr]|--name|--prefix|"
+                        r"--root-prefix|--cwd)(?:=|\s*)[^\s-]\S*|-[-\w]*))*|"
                         r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye)\s+run|npx|bunx|"
                         r"(?:npm|pnpm|yarn)\s+(?:exec|dlx)|bundle\s+exec|xvfb-run)"
                         r"(?:\s+-\S+)*|"
+                        # rtk's prefix, `rtk pytest`, `rtk proxy npm test` (trace.RTK_WORDS)
+                        + RTK_WORDS + r"(?=\s+\S)|"
                         # `dotenv -e .env.local -- npx vitest run`: dotenv-cli's options, then `--`
                         r"dotenv(?:\s+(?!--(?:\s|$))\S+)*\s+--)\s+)*")
 # What only reports on the run before it: `echo "exit=$?"`, `true`, `exit 0`.
